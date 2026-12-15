@@ -6,6 +6,10 @@ const metersPerUnit = 200;
 const toWorld = (meters) => (meters - base) / metersPerUnit;
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
+const overviewPoint = new THREE.Vector3(0, 8, 1);
+const followOffset = new THREE.Vector3(0, 0.94, 0);
+const followZoom = 4.65;
+const ease = (delta, milliseconds) => 1 - Math.exp(-delta / milliseconds);
 
 export async function loadElevation(grid) {
   const response = await fetch("./assets/everest-elevation.u16");
@@ -141,7 +145,13 @@ export class MountainView {
     this.renderer.setClearColor(0x152637);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(44, 1, 0.2, 210);
-    this.pivot = new THREE.Vector3();
+    this.pivot = overviewPoint.clone();
+    this.freePivot = overviewPoint.clone();
+    this.cameraTarget = new THREE.Vector3();
+    this.viewZoom = 1;
+    this.travelDirection = 1;
+    this.walkPhase = 0;
+    this.walkWeight = 0;
     this.orbit = new THREE.Spherical();
     this.screenPoint = new THREE.Vector3();
     this.grid = grid;
@@ -151,7 +161,6 @@ export class MountainView {
     this.teamPoint = 0;
     this.targetPoint = 0;
     this.teamVisible = false;
-    this.cameraDirty = true;
     this.reset();
 
     const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x304355, 2.0);
@@ -187,11 +196,11 @@ export class MountainView {
 
     this.team = new THREE.Group();
     const markerMaterial = new THREE.MeshBasicMaterial({ color: 0xff9b58, depthTest: false, depthWrite: false });
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.85, 8), markerMaterial);
-    rod.position.y = 0.43;
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.46, 8), markerMaterial);
+    rod.position.y = 1.65;
     rod.renderOrder = 20;
-    const bead = new THREE.Mesh(new THREE.SphereGeometry(0.27, 16, 10), markerMaterial);
-    bead.position.y = 0.86;
+    const bead = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 10), markerMaterial);
+    bead.position.y = 1.9;
     bead.renderOrder = 20;
     this.team.add(rod, bead);
     this.climbers = [
@@ -223,41 +232,63 @@ export class MountainView {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.cameraDirty = true;
   }
 
   reset() {
     this.azimuth = -0.62;
     this.inclination = 0.94;
+    this.viewInclination ??= this.inclination;
     this.zoom = 1;
-    this.focusedWaypoint = null;
-    this.cameraDirty = true;
+    this.following = false;
+    this.freePivot.copy(overviewPoint);
   }
 
   rotate(dx, dy) {
+    if (!dx && !dy) return;
+    if (this.following) {
+      this.following = false;
+      this.freePivot.copy(this.pivot);
+      this.zoom = this.viewZoom;
+      this.inclination = this.viewInclination;
+    }
     this.azimuth -= dx * 0.007;
     this.inclination = clamp(this.inclination - dy * 0.006, 0.33, 1.43);
-    this.cameraDirty = true;
+    this.viewInclination = this.inclination;
   }
 
   magnify(factor) {
-    this.zoom = clamp(this.zoom * factor, 0.78, 3.6);
-    this.cameraDirty = true;
+    this.zoom = clamp(this.zoom * factor, 0.78, 6);
   }
 
   focusWaypoint(index) {
-    this.focusedWaypoint = index;
+    this.following = false;
+    this.freePivot.copy(this.landmarks[index].position);
+    this.freePivot.y += 0.8;
     this.zoom = 3.18;
-    this.cameraDirty = true;
+  }
+
+  followTeam() {
+    if (!this.teamVisible) return;
+    this.following = true;
+    this.zoom = followZoom;
+    this.inclination = 0.82;
   }
 
   setState(state, bands) {
+    const started = Boolean(state) && !this.teamVisible;
     this.teamVisible = Boolean(state);
-    this.focusedWaypoint = null;
-    this.targetPoint = state?.point ?? 0;
+    const nextPoint = state?.point ?? 0;
+    if (nextPoint !== this.targetPoint) this.travelDirection = Math.sign(nextPoint - this.targetPoint);
+    this.targetPoint = nextPoint;
     this.team.visible = this.teamVisible;
-    if (!state || this.reducedMotion.matches) this.teamPoint = this.targetPoint;
-    this.cameraDirty = true;
+    if (started || !state) {
+      this.teamPoint = nextPoint;
+      this.travelDirection = 1;
+      this.walkPhase = 0;
+      this.walkWeight = 0;
+    }
+    if (started) this.followTeam();
+    if (!state) this.reset();
 
     this.fronts.forEach((front, i) => {
       const band = bands?.[i];
@@ -281,45 +312,52 @@ export class MountainView {
     return { x: (x * 0.5 + 0.5) * width, y: (0.5 - y * 0.5) * height, inside: z > -1 && z < 1 };
   }
 
+  updateClimbers(time, delta, still) {
+    const remaining = this.targetPoint - this.teamPoint;
+    const walking = !still && Math.abs(remaining) > 0.005;
+    const previousPosition = this.team.position;
+    this.teamPoint = walking ? lerp(this.teamPoint, this.targetPoint, ease(delta, 146)) : this.targetPoint;
+    const position = this.routePoint(this.teamPoint);
+    position.y += 0.16;
+    if (walking) this.walkPhase += previousPosition.distanceTo(position) * 5.1;
+    previousPosition.copy(position);
+
+    const last = this.waypoints.length - 1;
+    const behind = this.routePoint(clamp(this.teamPoint - 0.035 * this.travelDirection, 0, last));
+    const ahead = this.routePoint(clamp(this.teamPoint + 0.035 * this.travelDirection, 0, last));
+    const yaw = Math.atan2(ahead.x - behind.x, ahead.z - behind.z);
+    this.walkWeight = still ? 0 : lerp(this.walkWeight, Number(walking), ease(delta, 105));
+    this.climbers.forEach(({ root, animate }, i) => {
+      const across = i === 0 ? 0.44 : -0.44;
+      const x = across * Math.cos(yaw);
+      const z = across * -Math.sin(yaw);
+      const ground = toWorld(elevationAt(position.x + x, position.z + z, this.grid));
+      root.position.set(x, ground - position.y + 0.16, z);
+      root.rotation.y = yaw;
+      animate(this.walkPhase + i * 1.8, this.walkWeight, still ? 0 : Math.sin(time / 420 + i * 1.35));
+    });
+  }
+
+  updateCamera(delta, still) {
+    const blend = still ? 1 : ease(delta, this.following ? 160 : 105);
+    if (this.following) this.cameraTarget.copy(this.team.position).add(followOffset);
+    else this.cameraTarget.copy(this.freePivot);
+    this.pivot.lerp(this.cameraTarget, blend);
+    this.viewZoom = lerp(this.viewZoom, this.zoom, blend);
+    const distance = (this.camera.aspect < 1.32 ? 75 : 63) / this.viewZoom;
+    this.viewInclination = lerp(this.viewInclination, this.inclination, blend);
+    this.orbit.set(distance, this.viewInclination, this.azimuth);
+    this.camera.position.setFromSpherical(this.orbit).add(this.pivot);
+    this.camera.lookAt(this.pivot);
+    this.camera.updateMatrixWorld();
+  }
+
   render(time, delta) {
     if (!this.width) return;
     const still = this.reducedMotion.matches;
     const blend = still ? 1 : Math.min(1, delta / 138);
-    const difference = this.targetPoint - this.teamPoint;
-    if (this.cameraDirty || (!still && Math.abs(difference) > 0.001)) {
-      this.teamPoint = lerp(this.teamPoint, this.targetPoint, blend);
-      if (Math.abs(this.targetPoint - this.teamPoint) < 0.002) this.teamPoint = this.targetPoint;
-      const position = this.routePoint(this.teamPoint);
-      this.team.position.copy(position);
-      this.team.position.y += 0.16;
-      const near = difference < 0 ? this.teamPoint - 0.03 : this.teamPoint + 0.03;
-      const last = this.waypoints.length - 1;
-      const forward = this.routePoint(clamp(near, 0, last));
-      const yaw = forward.distanceToSquared(position) > 0.0001 ?
-        Math.atan2(forward.x - position.x, forward.z - position.z) : this.climbers[0].root.rotation.y;
-      this.climbers.forEach(({ root }, i) => {
-        const x = (0.44 - i * 0.88) * Math.cos(yaw);
-        const z = (0.44 - i * 0.88) * -Math.sin(yaw);
-        const ground = toWorld(elevationAt(position.x + x, position.z + z, this.grid));
-        root.position.set(x, ground - position.y, z);
-        root.rotation.y = yaw;
-      });
-      const focus = this.teamVisible ? clamp((this.zoom - 1) * 0.37, 0, 0.87) : 0;
-      if (this.focusedWaypoint === null) this.pivot.set(0, 8, 1).lerp(position, focus);
-      else {
-        this.pivot.copy(this.landmarks[this.focusedWaypoint].position);
-        this.pivot.y += 0.8;
-      }
-      const distance = (this.camera.aspect < 1.32 ? 75 : 63) / this.zoom;
-      this.orbit.set(distance, this.inclination, this.azimuth);
-      this.camera.position.setFromSpherical(this.orbit).add(this.pivot);
-      this.camera.lookAt(this.pivot);
-      this.camera.updateMatrixWorld();
-      this.cameraDirty = false;
-    }
-
-    const stride = this.teamVisible && !still && Math.abs(difference) > 0.01 ? Math.sin(time / 53) * 0.57 : 0;
-    this.climbers.forEach(({ animate }, i) => animate(i ? -stride : stride));
+    if (this.teamVisible) this.updateClimbers(time, delta, still);
+    this.updateCamera(delta, still);
 
     for (const front of this.fronts) {
       if (!front.volume.visible) continue;
@@ -362,7 +400,7 @@ export class MountainView {
   groupLabel(width, height) {
     if (!this.teamVisible) return null;
     this.pivotLabel ??= new THREE.Vector3();
-    return this.project(this.pivotLabel.copy(this.team.position).add(this.labelOffset ??= new THREE.Vector3(0, 2.12, 0)), width, height);
+    return this.project(this.pivotLabel.copy(this.team.position).add(this.labelOffset ??= new THREE.Vector3(0, 2.32, 0)), width, height);
   }
 
   waypointLabels(width, height) {

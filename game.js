@@ -74,7 +74,7 @@ import { MountainView, loadElevation } from "./terrain.js";
 
       const canvas = this.game.canvas;
       canvas.tabIndex = 0;
-      canvas.setAttribute("aria-label", "Alpine The Game. Выбор клавишами Tab или стрелками, подтверждение Enter.");
+      canvas.setAttribute("aria-label", "Alpine The Game. Выбор клавишами Tab или стрелками, подтверждение Enter. F — камера к группе.");
       canvas.addEventListener("keydown", (event) => {
         if (!this.cameraKey(event)) this.key(event);
       });
@@ -153,6 +153,7 @@ import { MountainView, loadElevation } from "./terrain.js";
         ["−", 45, () => mountain.magnify(1 / 1.24)],
         ["+", 45, () => mountain.magnify(1.24)],
         ["Сбросить вид", 145, () => mountain.reset()],
+        ["К группе", 145, () => mountain.followTeam()],
       ];
       let x = 25;
       for (const [label, width, use] of buttons) {
@@ -162,10 +163,27 @@ import { MountainView, loadElevation } from "./terrain.js";
         panel.on("pointerout", () => panel.setFillStyle(0x182a38, 0.96));
         panel.on("pointerup", use);
         this.chrome.add(panel);
-        this.text(x + width / 2, y + 18, label, { size: label.length === 1 ? 25 : 16 }, this.chrome)
-          .setOrigin(0.5);
+        const caption = this.text(x + width / 2, y + 18, label,
+          { size: label.length === 1 ? 25 : 16 }, this.chrome).setOrigin(0.5);
+        if (label === "К группе") this.followControl = { panel, caption };
         x += width + 6;
       }
+      this.mapToolsRight = x;
+      this.followControlState = null;
+    }
+
+    updateCameraControl() {
+      const mode = !mountain.teamVisible ? "hidden" : mountain.following ? "following" : "free";
+      if (mode === this.followControlState) return;
+      this.followControlState = mode;
+      const { panel, caption } = this.followControl;
+      panel.setVisible(mode !== "hidden");
+      caption.setVisible(mode !== "hidden");
+      if (mode === "hidden") return;
+      caption.setText(mode === "following" ? "●  К группе" : "К группе");
+      caption.setColor(mode === "following" ? palette.warm : palette.paper);
+      panel.setStrokeStyle(mode === "following" ? 2 : 1,
+        mode === "following" ? palette.accent : 0x637b8a);
     }
 
     updateLegend() {
@@ -199,6 +217,7 @@ import { MountainView, loadElevation } from "./terrain.js";
       else if (event.key === "+" || event.key === "=") mountain.magnify(1.18);
       else if (event.key === "-") mountain.magnify(1 / 1.18);
       else if (event.code === "KeyR") mountain.reset();
+      else if (event.code === "KeyF" && mountain.teamVisible) mountain.followTeam();
       else return false;
       event.preventDefault();
       return true;
@@ -216,7 +235,7 @@ import { MountainView, loadElevation } from "./terrain.js";
         const x = (event.clientX - box.left) * this.scale.gameSize.width / box.width;
         const y = (event.clientY - box.top) * this.scale.gameSize.height / box.height;
         const areaWidth = portrait.matches ? this.mapWidth : Math.min(this.mapWidth, 981);
-        const onTools = x < 280 && y >= this.mapHeight - 62;
+        const onTools = x < this.mapToolsRight && y >= this.mapHeight - 62;
         return x >= 0 && x < areaWidth && y >= 0 && y < this.mapHeight && (includeTools || !onTools);
       };
       canvas.addEventListener("wheel", (event) => {
@@ -236,12 +255,14 @@ import { MountainView, loadElevation } from "./terrain.js";
         if (!previous) return;
         const before = pointers.size === 2 ? pinchDistance() : 0;
         pointers.set(event.pointerId, [event.clientX, event.clientY]);
-        if (before > 0) mountain.magnify(pinchDistance() / before);
-        else if (pointers.size === 1) {
+        if (before > 0) {
+          this.mapDragDistance = Math.max(5, this.mapDragDistance);
+          mountain.magnify(pinchDistance() / before);
+        } else if (pointers.size === 1) {
           const dx = event.clientX - previous[0];
           const dy = event.clientY - previous[1];
           this.mapDragDistance += Math.hypot(dx, dy);
-          mountain.rotate(dx, dy);
+          if (this.mapDragDistance >= 4) mountain.rotate(dx, dy);
         }
       });
       const stop = (event) => {
@@ -458,6 +479,7 @@ import { MountainView, loadElevation } from "./terrain.js";
 
     update(time, delta) {
       mountain.render(time, delta);
+      this.updateCameraControl();
       const [width, height] = [this.mapWidth, this.mapHeight];
       const edge = portrait.matches ? width : 980;
       const group = mountain.groupLabel(width, height);

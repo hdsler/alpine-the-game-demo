@@ -207,12 +207,16 @@ export function createClimber(jacketColor, packColor) {
 
   return {
     root,
-    animate(stride) {
-      body.position.y = Math.abs(stride) * 0.07;
-      legs[0].rotation.x = stride;
-      legs[1].rotation.x = -stride;
-      arms[0].rotation.x = -stride * 0.76;
-      arms[1].rotation.x = stride * 0.76;
+    animate(phase, weight, breath) {
+      const swing = Math.sin(phase) * 0.63 * weight;
+      const lift = Math.abs(Math.sin(phase)) * weight;
+      body.position.y = lift * 0.09 + breath * (1 - weight) * 0.022;
+      body.rotation.x = weight * 0.09 + breath * (1 - weight) * 0.015;
+      body.rotation.z = swing * 0.09;
+      legs[0].rotation.x = swing;
+      legs[1].rotation.x = -swing;
+      arms[0].rotation.x = -swing * 0.83;
+      arms[1].rotation.x = swing * 0.83;
     },
   };
 }
