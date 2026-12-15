@@ -25,6 +25,11 @@ jobs:
           cp index.html style.css everest.js expedition.js expedition-models.js game.js terrain.js public/
           cp -R assets vendor public/
           cp README.md public/credits.txt
+          for file in everest.js expedition.js game.js; do
+            sed -i "s|src=\"$file\"|src=\"$file?v=$GITHUB_SHA\"|" public/index.html
+          done
+          sed -i "s|./terrain.js\"|./terrain.js?v=$GITHUB_SHA\"|" public/game.js
+          sed -i "s|./expedition-models.js\"|./expedition-models.js?v=$GITHUB_SHA\"|" public/terrain.js
       - uses: actions/upload-pages-artifact@v4
         with:
           path: public
