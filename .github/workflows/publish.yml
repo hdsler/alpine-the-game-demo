@@ -1,0 +1,33 @@
+name: Publish demo
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - name: Stage public game files
+        run: |
+          mkdir public
+          cp index.html style.css everest.js expedition.js game.js terrain.js public/
+          cp -R assets vendor public/
+          cp README.md public/credits.txt
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - name: Deploy demo
+        id: deployment
+        uses: actions/deploy-pages@v4
