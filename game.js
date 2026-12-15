@@ -54,7 +54,14 @@ import { MountainView, loadElevation } from "./terrain.js";
       this.geo = this.add.container(0, 0);
       this.leaders = this.add.graphics();
       this.geo.add(this.leaders);
-      this.waypoints = waypoints.map(({ name, mapName }, i) => this.mapTag(mapName ?? name, i === route.length - 1));
+      this.waypoints = waypoints.map(({ name, mapName }, i) => {
+        const label = this.mapTag(mapName ?? name, i === route.length - 1);
+        label.setInteractive({ useHandCursor: true });
+        label.on("pointerup", () => {
+          if (this.mapDragDistance < 5) mountain.focusWaypoint(i);
+        });
+        return label;
+      });
       this.groupTag = this.mapTag("", true).setDepth(1).setVisible(false);
       this.geo.bringToTop(this.groupTag);
       this.ui = this.add.container(0, 0);
@@ -108,7 +115,7 @@ import { MountainView, loadElevation } from "./terrain.js";
       this.text(28, 20, "Alpine The Game", { size: vertical ? 36 : 51, family: "Georgia, serif" }, this.chrome);
       this.text(31, vertical ? 69 : 81, "ЭВЕРЕСТ  /  ЮЖНЫЙ МАРШРУТ  /  8 849 М",
         { size: vertical ? 15 : 17, color: palette.warm, tracking: 2 }, this.chrome);
-      this.text(30, vertical ? 92 : 111, "Перетащи, чтобы повернуть",
+      this.text(30, vertical ? 92 : 111, "Поверни перетаскиванием · нажми на метку для зума",
         { size: vertical ? 16 : 17, color: palette.soft }, this.chrome);
       this.mapTools();
       this.text(26, artHeight - 78, "Рельеф © Copernicus GLO-30", { size: 12, color: palette.soft }, this.chrome);
@@ -163,6 +170,7 @@ import { MountainView, loadElevation } from "./terrain.js";
 
     updateLegend() {
       this.legend?.destroy();
+      this.legend = null;
       if (!state || state.result) return;
       const bands = weatherBands(state);
       const [lower, storm, upper] = bands;
@@ -198,6 +206,7 @@ import { MountainView, loadElevation } from "./terrain.js";
 
     bindCamera(canvas) {
       const pointers = new Map();
+      this.mapDragDistance = 0;
       const pinchDistance = () => {
         const [first, second] = pointers.values();
         return Math.hypot(first[0] - second[0], first[1] - second[1]);
@@ -217,6 +226,7 @@ import { MountainView, loadElevation } from "./terrain.js";
       }, { passive: false });
       canvas.addEventListener("pointerdown", (event) => {
         if (event.button !== 0 || !overMap(event) || pointers.size >= 2) return;
+        if (!pointers.size) this.mapDragDistance = 0;
         pointers.set(event.pointerId, [event.clientX, event.clientY]);
         canvas.setPointerCapture(event.pointerId);
         canvas.style.cursor = "grabbing";
@@ -227,7 +237,12 @@ import { MountainView, loadElevation } from "./terrain.js";
         const before = pointers.size === 2 ? pinchDistance() : 0;
         pointers.set(event.pointerId, [event.clientX, event.clientY]);
         if (before > 0) mountain.magnify(pinchDistance() / before);
-        else if (pointers.size === 1) mountain.rotate(event.clientX - previous[0], event.clientY - previous[1]);
+        else if (pointers.size === 1) {
+          const dx = event.clientX - previous[0];
+          const dy = event.clientY - previous[1];
+          this.mapDragDistance += Math.hypot(dx, dy);
+          mountain.rotate(dx, dy);
+        }
       });
       const stop = (event) => {
         if (pointers.delete(event.pointerId) && pointers.size === 0) canvas.style.cursor = "";
@@ -454,18 +469,20 @@ import { MountainView, loadElevation } from "./terrain.js";
       } else {
         this.groupTag.setVisible(false);
       }
-      const occupied = this.groupTag.visible ? [this.groupTag.getBounds()] : [];
+      const occupied = [];
+      if (this.groupTag.visible) occupied.push(this.groupTag.getBounds());
+      if (this.legend) occupied.push(this.legend.getBounds());
       const anchors = mountain.waypointLabels(width, height);
       const offsets = [[0, -6], [0, -31], [66, -17], [-66, -17], [40, 23], [-40, 23], [0, -57]];
       for (let i = this.waypoints.length - 1; i >= 0; i--) {
         const label = this.waypoints[i];
         const point = anchors[i];
         label.setVisible(false);
-        if (!point.inside || point.x < 12 || point.x > edge - 12 || point.y < 115 || point.y > height - 33) continue;
+        if (!point.inside || point.x < 12 || point.x > edge - 12 || point.y < 72 || point.y > height - 33) continue;
         for (const [dx, dy] of offsets) {
           const half = label.width / 2 + 5;
           const x = Math.max(half, Math.min(edge - half, point.x + dx));
-          const y = point.y + dy;
+          const y = Math.max(149, point.y + dy);
           label.setPosition(x, y);
           const bounds = label.getBounds();
           if (bounds.top < 118 || bounds.bottom > height - 57 ||

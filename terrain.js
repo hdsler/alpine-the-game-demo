@@ -1,4 +1,5 @@
 import * as THREE from "./vendor/three/three.module.js";
+import { createClimber, createLandmark } from "./expedition-models.js";
 
 const base = 4800;
 const metersPerUnit = 200;
@@ -168,19 +169,21 @@ export class MountainView {
 
     const pinGeometry = new THREE.SphereGeometry(0.19, 12, 8);
     const pinMaterial = new THREE.MeshBasicMaterial({ color: 0xffce96 });
-    const tentGeometry = new THREE.ConeGeometry(0.28, 0.32, 4);
-    const tentMaterial = new THREE.MeshStandardMaterial({ color: 0xff8f48 });
-    for (let i = 0; i < waypoints.length; i++) {
+    this.landmarks = waypoints.map(({ model, offset: [dx, dz] }, i) => {
       const pin = new THREE.Mesh(pinGeometry, pinMaterial);
       pin.position.copy(this.routePoint(i));
       pin.position.y += 0.23;
       this.scene.add(pin);
-      if (waypoints[i].camp) {
-        const tent = new THREE.Mesh(tentGeometry, tentMaterial);
-        tent.position.copy(pin.position).add(new THREE.Vector3(0, 0, 0.56));
-        this.scene.add(tent);
-      }
-    }
+
+      const prop = createLandmark(model);
+      const x = pin.position.x + dx;
+      const z = pin.position.z + dz;
+      prop.position.set(x, toWorld(elevationAt(x, z, grid)) + 0.12, z);
+      prop.rotation.y = Math.PI * (i % 3 - 1) / 5;
+      prop.scale.setScalar(i >= 7 ? 0.83 : 1.07);
+      this.scene.add(prop);
+      return prop;
+    });
 
     this.team = new THREE.Group();
     const markerMaterial = new THREE.MeshBasicMaterial({ color: 0xff9b58, depthTest: false, depthWrite: false });
@@ -191,7 +194,11 @@ export class MountainView {
     bead.position.y = 0.86;
     bead.renderOrder = 20;
     this.team.add(rod, bead);
-    this.climbers = this.addClimbers();
+    this.climbers = [
+      createClimber(0xf7703d, 0x25445f),
+      createClimber(0xefbd36, 0x3c7b81),
+    ];
+    this.team.add(...this.climbers.map(({ root }) => root));
     this.team.visible = false;
     this.scene.add(this.team);
     this.fronts = ["snow", "storm", "snow"].map(createFront);
@@ -204,38 +211,6 @@ export class MountainView {
     const x = lerp(lower.x, upper.x, point % 1);
     const z = lerp(lower.y, upper.y, point % 1);
     return new THREE.Vector3(x, toWorld(elevationAt(x, z, this.grid)), z);
-  }
-
-  addClimbers() {
-    const legs = new THREE.CylinderGeometry(0.047, 0.051, 0.28, 6);
-    const jacket = new THREE.CapsuleGeometry(0.12, 0.23, 3, 8);
-    const helmet = new THREE.SphereGeometry(0.105, 8, 6);
-    const pack = new THREE.BoxGeometry(0.19, 0.22, 0.13);
-    const navy = new THREE.MeshStandardMaterial({ color: 0x22334b, roughness: 1 });
-    const cream = new THREE.MeshStandardMaterial({ color: 0xffedb5, roughness: 1 });
-    return [0xf87534, 0xf2bd4b].map((color, i) => {
-      const figure = new THREE.Group();
-      const coat = new THREE.Mesh(jacket, new THREE.MeshStandardMaterial({ color, roughness: 0.94 }));
-      const head = new THREE.Mesh(helmet, cream);
-      const backpack = new THREE.Mesh(pack, navy);
-      coat.position.y = 0.38;
-      head.position.y = 0.65;
-      backpack.position.set(0, 0.43, -0.13);
-      const stride = [-0.071, 0.071].map((x) => {
-        const leg = new THREE.Mesh(legs, navy);
-        leg.position.y = -0.09;
-        const hip = new THREE.Group();
-        hip.position.set(x, 0.24, 0);
-        hip.add(leg);
-        figure.add(hip);
-        return hip;
-      });
-      figure.add(coat, head, backpack);
-      figure.position.set(0.36 - i * 0.72, 0, 0.25);
-      figure.rotation.y = Math.PI / 2.8;
-      this.team.add(figure);
-      return stride;
-    });
   }
 
   resize(width, height) {
@@ -255,6 +230,7 @@ export class MountainView {
     this.azimuth = -0.62;
     this.inclination = 0.94;
     this.zoom = 1;
+    this.focusedWaypoint = null;
     this.cameraDirty = true;
   }
 
@@ -269,8 +245,15 @@ export class MountainView {
     this.cameraDirty = true;
   }
 
+  focusWaypoint(index) {
+    this.focusedWaypoint = index;
+    this.zoom = 3.18;
+    this.cameraDirty = true;
+  }
+
   setState(state, bands) {
     this.teamVisible = Boolean(state);
+    this.focusedWaypoint = null;
     this.targetPoint = state?.point ?? 0;
     this.team.visible = this.teamVisible;
     if (!state || this.reducedMotion.matches) this.teamPoint = this.targetPoint;
@@ -307,9 +290,26 @@ export class MountainView {
       this.teamPoint = lerp(this.teamPoint, this.targetPoint, blend);
       if (Math.abs(this.targetPoint - this.teamPoint) < 0.002) this.teamPoint = this.targetPoint;
       const position = this.routePoint(this.teamPoint);
-      this.team.position.copy(position).add(new THREE.Vector3(0, 0.18, 0));
+      this.team.position.copy(position);
+      this.team.position.y += 0.16;
+      const near = difference < 0 ? this.teamPoint - 0.03 : this.teamPoint + 0.03;
+      const last = this.waypoints.length - 1;
+      const forward = this.routePoint(clamp(near, 0, last));
+      const yaw = forward.distanceToSquared(position) > 0.0001 ?
+        Math.atan2(forward.x - position.x, forward.z - position.z) : this.climbers[0].root.rotation.y;
+      this.climbers.forEach(({ root }, i) => {
+        const x = (0.44 - i * 0.88) * Math.cos(yaw);
+        const z = (0.44 - i * 0.88) * -Math.sin(yaw);
+        const ground = toWorld(elevationAt(position.x + x, position.z + z, this.grid));
+        root.position.set(x, ground - position.y, z);
+        root.rotation.y = yaw;
+      });
       const focus = this.teamVisible ? clamp((this.zoom - 1) * 0.37, 0, 0.87) : 0;
-      this.pivot.set(0, 8, 1).lerp(position, focus);
+      if (this.focusedWaypoint === null) this.pivot.set(0, 8, 1).lerp(position, focus);
+      else {
+        this.pivot.copy(this.landmarks[this.focusedWaypoint].position);
+        this.pivot.y += 0.8;
+      }
       const distance = (this.camera.aspect < 1.32 ? 75 : 63) / this.zoom;
       this.orbit.set(distance, this.inclination, this.azimuth);
       this.camera.position.setFromSpherical(this.orbit).add(this.pivot);
@@ -319,10 +319,7 @@ export class MountainView {
     }
 
     const stride = this.teamVisible && !still && Math.abs(difference) > 0.01 ? Math.sin(time / 53) * 0.57 : 0;
-    this.climbers.forEach(([left, right], i) => {
-      left.rotation.x = i ? -stride : stride;
-      right.rotation.x = -left.rotation.x;
-    });
+    this.climbers.forEach(({ animate }, i) => animate(i ? -stride : stride));
 
     for (const front of this.fronts) {
       if (!front.volume.visible) continue;
@@ -365,13 +362,13 @@ export class MountainView {
   groupLabel(width, height) {
     if (!this.teamVisible) return null;
     this.pivotLabel ??= new THREE.Vector3();
-    return this.project(this.pivotLabel.copy(this.team.position).add(this.labelOffset ??= new THREE.Vector3(0, 1.55, 0)), width, height);
+    return this.project(this.pivotLabel.copy(this.team.position).add(this.labelOffset ??= new THREE.Vector3(0, 2.12, 0)), width, height);
   }
 
   waypointLabels(width, height) {
-    return this.anchors.map((_, i) => {
-      const point = this.routePoint(i);
-      point.y += 0.45;
+    return this.landmarks.map((model) => {
+      const point = model.position.clone();
+      point.y += 0.78;
       return this.project(point, width, height);
     });
   }
